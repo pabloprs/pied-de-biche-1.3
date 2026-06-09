@@ -1,0 +1,623 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>CROWBAR // STYLISH ACTION</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+        body {
+            background-color: #050505; color: #eee; font-family: 'Courier New', Courier, monospace;
+            display: flex; justify-content: center; align-items: center; height: 100vh; overflow: hidden;
+        }
+        #game-container {
+            position: relative; width: 800px; height: 450px;
+            box-shadow: 0 0 40px rgba(200, 30, 30, 0.3); border: 4px solid #111; background: #000;
+        }
+        canvas { display: block; width: 100%; height: 100%; image-rendering: pixelated; }
+        .crt-effect {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            background: linear-gradient(rgba(18, 16, 16, 0) 50%, rgba(0, 0, 0, 0.25) 50%);
+            background-size: 100% 4px; pointer-events: none; opacity: 0.8;
+        }
+    </style>
+</head>
+<body>
+
+<div id="game-container">
+    <canvas id="gameCanvas" width="800" height="450"></canvas>
+    <div class="crt-effect"></div>
+</div>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+
+const STATES = { TITLE: 0, TERMINAL: 1, GAMEPLAY: 2, GAMEOVER: 3, VICTORY: 4 };
+let currentState = STATES.TITLE;
+let keys = {};
+let particles = [];
+let screenShake = 0;
+
+// --- ENVIRONNEMENTS ---
+const levels = [
+    { id: 1, name: "LABORATOIRES ABANDONNES", locked: false, color: "#2a3b4c", bg: "#0d1b2a", enemyType: 'mutant' },
+    { id: 2, name: "ZONES INDUSTRIELLES", locked: false, color: "#6e3b22", bg: "#2b1a10", enemyType: 'drone' },
+    { id: 3, name: "VILLES EN RUINE", locked: false, color: "#555", bg: "#222", enemyType: 'infected' },
+    { id: 4, name: "TUNNELS SOMBRES", locked: true, color: "#223", bg: "#0a0a10", enemyType: 'arachnid' },
+    { id: 5, name: "STRUCTURES VERTICALES", locked: true, color: "#4c5c68", bg: "#1a252c", enemyType: 'soldier' }
+];
+let selectedLevelIndex = 0;
+let currentZone = null;
+let storyLog = "SYSTÈME ACTIF. LA SURVIE DEPEND DU STYLE. UTILISEZ LE DASH ET LE PIED-DE-BICHE.";
+
+// --- CLASSE JOUEUR (HÉROS CHARISMATIQUE) ---
+class Player {
+    constructor(x, y) {
+        this.x = x; this.y = y;
+        this.w = 20; this.h = 42;
+        this.vx = 0; this.vy = 0;
+        this.speed = 5; // Plus rapide
+        this.jumpForce = 12; // Saut plus ample
+        this.gravity = 0.45; // Plus flottant (style action)
+        this.grounded = false;
+        this.facing = 1; 
+        
+        this.hp = 200; // Plus facile
+        this.maxHp = 200;
+        this.dashCooldown = 0;
+        this.dashTimer = 0;
+        this.dashSpeed = 16; // Dash très rapide
+        
+        this.isAttacking = false;
+        this.attackTimer = 0;
+        this.comboCount = 0;
+        this.comboResetTimer = 0;
+        this.stylePoints = 0;
+        this.styleRank = "DULL"; 
+        
+        this.scarfSegments = [];
+        for(let i=0; i<8; i++) this.scarfSegments.push({x: this.x, y: this.y});
+    }
+
+    update() {
+        if (this.dashCooldown > 0) this.dashCooldown--;
+        
+        let animTime = Date.now() * 0.01;
+
+        if (this.dashTimer > 0) {
+            this.dashTimer--;
+            this.vy = 0; 
+            this.x += this.dashSpeed * this.facing;
+            particles.push(new Particle(this.x + this.w/2, this.y + this.h/2, '#883333', 12, 'fade'));
+        } else {
+            if (keys['q'] || keys['ArrowLeft']) { this.vx = -this.speed; this.facing = -1; } 
+            else if (keys['d'] || keys['ArrowRight']) { this.vx = this.speed; this.facing = 1; } 
+            else { this.vx *= 0.6; } // Friction
+
+            this.vy += this.gravity;
+            this.x += this.vx;
+            this.y += this.vy;
+        }
+
+        if (this.isAttacking) {
+            this.attackTimer--;
+            if (this.attackTimer <= 0) this.isAttacking = false;
+        }
+
+        if (this.comboResetTimer > 0) {
+            this.comboResetTimer--;
+            if (this.comboResetTimer === 0) {
+                this.comboCount = 0;
+                this.stylePoints = Math.max(0, this.stylePoints - 15);
+            }
+        }
+        this.updateStyleRank();
+
+        // Animation de l'écharpe
+        let anchorX = this.x + (this.facing === 1 ? 6 : this.w - 6);
+        let anchorY = this.y + 12;
+        this.scarfSegments[0] = { x: anchorX, y: anchorY };
+
+        for (let i = 1; i < this.scarfSegments.length; i++) {
+            let wind = Math.sin(animTime + i) * 2;
+            let targetX = this.scarfSegments[i-1].x - (this.facing * 6) - (this.vx * 0.6);
+            let targetY = this.scarfSegments[i-1].y + 1 + wind;
+            this.scarfSegments[i].x += (targetX - this.scarfSegments[i].x) * 0.4;
+            this.scarfSegments[i].y += (targetY - this.scarfSegments[i].y) * 0.4;
+        }
+
+        if (this.y > GAME_HEIGHT) {
+            this.takeDamage(10);
+            this.x = 80; this.y = 100; this.vy = 0;
+        }
+    }
+
+    jump() {
+        if (this.grounded && this.dashTimer <= 0) {
+            this.vy = -this.jumpForce;
+            this.grounded = false;
+            for(let i=0; i<5; i++) particles.push(new Particle(this.x+this.w/2, this.y+this.h, '#aaa', 4, 'scatter'));
+        }
+    }
+
+    dash() {
+        if (this.dashCooldown === 0 && this.dashTimer <= 0) {
+            this.dashTimer = 10;
+            this.dashCooldown = 30; // Cooldown réduit pour plus de dynamisme
+            this.stylePoints += 5;
+            screenShake = 3;
+        }
+    }
+
+    attack() {
+        if (!this.isAttacking) {
+            this.isAttacking = true;
+            this.attackTimer = 12;
+            this.comboCount++;
+            this.comboResetTimer = 120; 
+            this.stylePoints += 5;
+
+            // Dash Attack ou Attaque Normale
+            let isDashAttack = this.dashTimer > 0;
+            let attackRange = isDashAttack ? 60 : 45;
+            let hitBox = {
+                x: this.facing === 1 ? this.x + this.w : this.x - attackRange,
+                y: this.y - 10,
+                w: attackRange,
+                h: this.h + 20
+            };
+
+            // FX Visuel du coup
+            let arcColor = this.comboCount >= 3 ? '#ff2222' : '#ffffff';
+            particles.push(new Particle(hitBox.x + hitBox.w/2, hitBox.y + hitBox.h/2, arcColor, isDashAttack ? 15 : 10, 'slash', this.facing));
+
+            enemies.forEach(enemy => {
+                if (checkCollision(hitBox, enemy)) {
+                    let dmg = 25 + (this.comboCount * 5); // Gros dégâts
+                    if (isDashAttack) dmg *= 1.5;
+                    enemy.takeDamage(dmg, this.facing);
+                    this.stylePoints += 15;
+                    screenShake = isDashAttack ? 8 : 4;
+                    // Léger recul en l'air pour jongler (air combo)
+                    if (!this.grounded) this.vy = -3;
+                }
+            });
+        }
+    }
+
+    updateStyleRank() {
+        if (this.stylePoints > 150) this.styleRank = "SSS - SMOKIN' SICK STYLE!!";
+        else if (this.stylePoints > 100) this.styleRank = "SS - SHOWTIME!";
+        else if (this.stylePoints > 60) this.styleRank = "S - STYLISH!";
+        else if (this.stylePoints > 30) this.styleRank = "A - AWESOME";
+        else if (this.stylePoints > 15) this.styleRank = "B - BADASS";
+        else this.styleRank = "C - CRAZY";
+    }
+
+    takeDamage(amount) {
+        if (this.dashTimer > 0) return; // Invincible pendant le dash
+        this.hp -= amount;
+        screenShake = 10;
+        this.comboCount = 0;
+        this.stylePoints = Math.max(0, this.stylePoints - 30);
+        for (let i=0; i<10; i++) particles.push(new Particle(this.x+this.w/2, this.y+this.h/2, '#aa0000', 4, 'blood'));
+        if (this.hp <= 0) currentState = STATES.GAMEOVER;
+    }
+
+    draw() {
+        // --- ÉCHARPE ---
+        ctx.strokeStyle = '#991111'; // Rouge sombre
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.moveTo(this.scarfSegments[0].x, this.scarfSegments[0].y);
+        for(let i=1; i<this.scarfSegments.length; i++) ctx.lineTo(this.scarfSegments[i].x, this.scarfSegments[i].y);
+        ctx.stroke();
+
+        // --- CORPS (Manteau usé) ---
+        let animY = (!this.grounded) ? -2 : (this.vx !== 0 ? Math.sin(Date.now()*0.02)*2 : 0);
+        
+        ctx.fillStyle = '#3a2718'; // Brun foncé
+        ctx.fillRect(this.x, this.y + 8 + animY, this.w, this.h - 8); // Manteau
+        
+        // --- JAMBES (Pantalon/Bottes) ---
+        ctx.fillStyle = '#111';
+        ctx.fillRect(this.x + 2, this.y + this.h - 6 + animY, 6, 6); // Jambe gauche
+        ctx.fillRect(this.x + this.w - 8, this.y + this.h - 6 + animY, 6, 6); // Jambe droite
+
+        // --- TÊTE ---
+        ctx.fillStyle = '#1a1a1a'; // Visage dans l'ombre
+        ctx.fillRect(this.x + 3, this.y + animY, this.w - 6, 10);
+        ctx.fillStyle = '#2d1e11'; // Cheveux
+        ctx.fillRect(this.x + 1, this.y - 3 + animY, this.w - 2, 6);
+        ctx.fillRect(this.x + (this.facing===1?this.w-4:0), this.y+2+animY, 4, 4); // Mèche
+
+        // --- PIED-DE-BICHE ---
+        ctx.save();
+        ctx.translate(this.x + this.w/2, this.y + 16 + animY);
+        if (this.isAttacking) {
+            // Animation d'attaque stylée
+            ctx.rotate((this.facing === 1 ? 1 : -1) * (this.attackTimer * 0.3));
+        } else {
+            // Idle (sur l'épaule ou baissé)
+            ctx.rotate(this.facing === 1 ? -0.5 : 0.5);
+        }
+        
+        // Manche du pied-de-biche (Gris + bout rouge)
+        ctx.fillStyle = '#666';
+        ctx.fillRect(-2, -15, 4, 30);
+        ctx.fillStyle = '#aa2222'; // Bout rouge typique
+        ctx.fillRect(-2, -15, 4, 6);
+        ctx.fillRect(this.facing===1?2:-4, -15, 6, 4); // Crochet
+        ctx.restore();
+    }
+}
+
+// --- CLASSE ENNEMI ---
+class Enemy {
+    constructor(x, y, type) {
+        this.x = x; this.y = y;
+        this.type = type; 
+        
+        // Stats selon le type
+        if(type === 'drone') { this.w=20; this.h=20; this.hp=40; this.speed=1.5; }
+        if(type === 'infected') { this.w=22; this.h=38; this.hp=60; this.speed=2.5; }
+        if(type === 'mutant') { this.w=40; this.h=50; this.hp=150; this.speed=0.8; }
+        if(type === 'soldier') { this.w=24; this.h=42; this.hp=100; this.speed=1.0; }
+        if(type === 'arachnid') { this.w=30; this.h=20; this.hp=50; this.speed=4.0; }
+
+        this.vx = this.speed; this.vy = 0;
+        this.shootCooldown = 0;
+    }
+
+    update(player) {
+        let diffX = player.x - this.x;
+        
+        if (this.type === 'drone') { // Volant, tir faible
+            this.y += Math.sin(Date.now() * 0.005) * 1;
+            this.x += Math.sign(diffX) * this.speed;
+            this.shootCooldown++;
+            if (this.shootCooldown > 120) { // Plus lent à tirer
+                this.shootCooldown = 0;
+                projectiles.push(new Projectile(this.x+this.w/2, this.y+this.h/2, Math.sign(diffX)*3, '#00ffff'));
+            }
+        } 
+        else if (this.type === 'soldier') { // Garde ses distances et tire vite
+            this.vy += 0.5;
+            if (Math.abs(diffX) > 200) this.vx = Math.sign(diffX) * this.speed;
+            else this.vx = 0;
+            this.shootCooldown++;
+            if (this.shootCooldown > 80) {
+                this.shootCooldown = 0;
+                projectiles.push(new Projectile(this.x+(diffX>0?this.w:0), this.y+10, Math.sign(diffX)*6, '#ff0000'));
+            }
+            this.x += this.vx; this.y += this.vy;
+        }
+        else if (this.type === 'arachnid') { // Très rapide, saute
+            this.vy += 0.5;
+            this.vx = Math.sign(diffX) * this.speed;
+            if (Math.abs(diffX) < 100 && this.vy === 0.5 && Math.random() < 0.05) this.vy = -6; // Petit saut
+            this.x += this.vx; this.y += this.vy;
+        }
+        else { // Infected & Mutant (Melee)
+            this.vy += 0.5;
+            this.vx = Math.sign(diffX) * this.speed;
+            this.x += this.vx; this.y += this.vy;
+        }
+
+        // Collision avec joueur (Dégâts réduits pour être plus facile)
+        if (checkCollision(this, player) && player.dashTimer <= 0) {
+            let dmg = (this.type === 'mutant') ? 15 : 5;
+            player.takeDamage(dmg);
+            this.x += (diffX < 0 ? 25 : -25); // Repoussé
+        }
+    }
+
+    takeDamage(amount, direction) {
+        this.hp -= amount;
+        this.x += direction * (this.type === 'mutant' ? 5 : 20); // Recul
+        this.vy = -3; // Petit "juggle" en l'air style DMC
+        
+        for(let i=0; i<4; i++) particles.push(new Particle(this.x+this.w/2, this.y+this.h/2, '#777', 3, 'scatter'));
+
+        if (this.hp <= 0) {
+            let index = enemies.indexOf(this);
+            if (index > -1) enemies.splice(index, 1);
+            let bloodColor = (this.type==='drone'||this.type==='soldier') ? '#ffaa00' : '#880000';
+            for(let i=0; i<20; i++) particles.push(new Particle(this.x+this.w/2, this.y+this.h/2, bloodColor, 5, 'blood'));
+        }
+    }
+
+    draw() {
+        if (this.type === 'drone') {
+            ctx.fillStyle = '#445'; ctx.fillRect(this.x, this.y, this.w, this.h); // Base
+            ctx.fillStyle = '#0ff'; ctx.fillRect(this.x+8, this.y+6, 6, 6); // Oeil
+            ctx.fillStyle = '#fff'; ctx.fillRect(this.x+4, this.y+this.h, 12, 4); // Propulseur
+        } else if (this.type === 'infected') {
+            ctx.fillStyle = '#354a21'; ctx.fillRect(this.x, this.y+10, this.w, this.h-10); // Corps
+            ctx.fillStyle = '#5a7a3a'; ctx.fillRect(this.x+2, this.y, 16, 10); // Tête mutante
+            ctx.fillStyle = '#f00'; ctx.fillRect(this.x+4, this.y+4, 4, 2); // Oeil fou
+        } else if (this.type === 'mutant') {
+            ctx.fillStyle = '#4a1a4a'; ctx.fillRect(this.x, this.y, this.w, this.h); // Gros corps
+            ctx.fillStyle = '#8a2a8a'; ctx.fillRect(this.x-4, this.y+10, this.w+8, 20); // Epaules
+            ctx.fillStyle = '#f0f'; ctx.fillRect(this.x+10, this.y+10, 4, 4); // Yeux
+            ctx.fillRect(this.x+26, this.y+10, 4, 4);
+        } else if (this.type === 'soldier') {
+            ctx.fillStyle = '#555'; ctx.fillRect(this.x, this.y, this.w, this.h);
+            ctx.fillStyle = '#222'; ctx.fillRect(this.x+2, this.y+4, this.w-4, 8); // Visière
+            ctx.fillStyle = '#f00'; ctx.fillRect(this.x+4, this.y+6, 4, 4); // Oeil laser
+            ctx.fillStyle = '#888'; ctx.fillRect(this.x+(this.vx>0?this.w:-10), this.y+16, 10, 4); // Fusil
+        } else if (this.type === 'arachnid') {
+            ctx.fillStyle = '#111'; ctx.beginPath(); ctx.arc(this.x+15, this.y+10, 10, 0, Math.PI*2); ctx.fill();
+            ctx.strokeStyle = '#aaa'; ctx.lineWidth = 2; // Pattes
+            ctx.beginPath(); ctx.moveTo(this.x+15, this.y+10); ctx.lineTo(this.x-5, this.y+20); ctx.stroke();
+            ctx.beginPath(); ctx.moveTo(this.x+15, this.y+10); ctx.lineTo(this.x+35, this.y+20); ctx.stroke();
+            ctx.fillStyle = '#f00'; ctx.fillRect(this.x+12, this.y+6, 6, 2); // Yeux multiples
+        }
+    }
+}
+
+class Projectile {
+    constructor(x, y, vx, color) {
+        this.x = x; this.y = y; this.vx = vx; this.color = color;
+        this.w = 10; this.h = 4;
+    }
+    update(player) {
+        this.x += this.vx;
+        if (checkCollision(this, player) && player.dashTimer <= 0) {
+            player.takeDamage(8); // Dégâts réduits
+            return true; 
+        }
+        return (this.x < 0 || this.x > GAME_WIDTH);
+    }
+    draw() { ctx.fillStyle = this.color; ctx.fillRect(this.x, this.y, this.w, this.h); }
+}
+
+class Particle {
+    constructor(x, y, color, size, type, dir = 1) {
+        this.x = x; this.y = y; this.color = color; this.size = size; this.type = type;
+        this.life = 20; this.dir = dir;
+        this.vx = (Math.random() - 0.5) * 6;
+        this.vy = (Math.random() - 0.5) * 6;
+        if (type === 'blood') { this.vy = -Math.random() * 4 - 2; this.vx = (Math.random() - 0.5) * 8; }
+    }
+    update() {
+        this.life--;
+        if (this.type === 'blood') this.vy += 0.4; // Gravité
+        this.x += this.vx; this.y += this.vy;
+    }
+    draw() {
+        if (this.type === 'slash') {
+            ctx.strokeStyle = this.color; ctx.lineWidth = 3;
+            ctx.beginPath();
+            ctx.arc(this.x - (this.dir * 15), this.y, 40, -Math.PI/2.5, Math.PI/2.5, this.dir < 0);
+            ctx.stroke();
+        } else {
+            ctx.fillStyle = this.color;
+            ctx.globalAlpha = this.life / 20;
+            ctx.fillRect(this.x, this.y, this.size, this.size);
+            ctx.globalAlpha = 1;
+        }
+    }
+}
+
+// --- INIT NIVEAU ---
+let platforms = [];
+let enemies = [];
+let projectiles = [];
+let player = new Player(80, 150);
+
+function initLevel(zone) {
+    currentZone = zone;
+    
+    // Génération de plateformes selon le niveau
+    platforms = [{ x: 0, y: 410, w: 800, h: 40 }]; // Sol
+    if (zone.id % 2 === 0) {
+        platforms.push({ x: 100, y: 280, w: 200, h: 20 }, { x: 400, y: 180, w: 250, h: 20 });
+    } else {
+        platforms.push({ x: 200, y: 320, w: 150, h: 20 }, { x: 500, y: 260, w: 150, h: 20 }, { x: 300, y: 150, w: 100, h: 20 });
+    }
+
+    enemies = [
+        new Enemy(500, 200, zone.enemyType),
+        new Enemy(300, 100, zone.enemyType),
+        new Enemy(650, 350, zone.enemyType),
+        new Enemy(750, 350, zone.enemyType) // Un de plus pour le combo
+    ];
+    projectiles = []; particles = [];
+    
+    player.x = 80; player.y = 150; 
+    player.vx = 0; player.vy = 0; player.grounded = false; player.hp = player.maxHp;
+    player.comboCount = 0; player.stylePoints = 0;
+}
+
+function checkCollision(rect1, rect2) {
+    return rect1.x < rect2.x + rect2.w && rect1.x + rect1.w > rect2.x &&
+           rect1.y < rect2.y + rect2.h && rect1.y + rect1.h > rect2.y;
+}
+
+// --- BOUCLE DE JEU ---
+function gameLoop() {
+    ctx.save();
+    if (screenShake > 0) {
+        ctx.translate((Math.random() - 0.5) * screenShake, (Math.random() - 0.5) * screenShake);
+        screenShake *= 0.8;
+        if (screenShake < 0.5) screenShake = 0;
+    }
+
+    switch(currentState) {
+        case STATES.TITLE: drawTitleScreen(); break;
+        case STATES.TERMINAL: drawTerminalScreen(); break;
+        case STATES.GAMEPLAY: updateGameplay(); drawGameplay(); break;
+        case STATES.GAMEOVER: drawEndScreen("TU ES MORT", "#aa0000", "LE STYLE N'ETAIT PAS AU RENDEZ-VOUS."); break;
+        case STATES.VICTORY: drawEndScreen("ZONE NETTOYEE", "#33ff33", "RANG ATTEINT : " + player.styleRank); break;
+    }
+
+    ctx.restore();
+    requestAnimationFrame(gameLoop);
+}
+
+function drawTitleScreen() {
+    ctx.fillStyle = "#0a0a0a"; ctx.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+    ctx.fillStyle = "#aa1111"; ctx.font = "bold 56px 'Courier New'"; ctx.textAlign = "center";
+    ctx.fillText("C R O W B A R", GAME_WIDTH / 2, 170);
+    ctx.fillStyle = "#666"; ctx.font = "16px 'Courier New'";
+    ctx.fillText("ZQSD : MOUVEMENT | ESPACE : SAUT | MAJ : DASH | CLIC DROIT : COMBOS", GAME_WIDTH / 2, 230);
+    ctx.fillStyle = (Math.floor(Date.now() / 500) % 2 === 0) ? "#fff" : "#222";
+    ctx.fillText("[ APPUYEZ SUR ENTRER ]", GAME_WIDTH / 2, 320);
+}
+
+function drawTerminalScreen() {
+    ctx.fillStyle = "#030703"; ctx.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+    ctx.strokeStyle = "#225522"; ctx.lineWidth = 2; ctx.strokeRect(20, 20, GAME_WIDTH - 40, GAME_HEIGHT - 40);
+
+    ctx.fillStyle = "#33ff33"; ctx.font = "bold 20px 'Courier New'"; ctx.textAlign = "left";
+    ctx.fillText("SELECTION DE ZONE", 40, 60);
+
+    for (let i = 0; i < levels.length; i++) {
+        let lvl = levels[i];
+        let prefix = (i === selectedLevelIndex) ? " > " : "   ";
+        ctx.fillStyle = (i === selectedLevelIndex) ? "#fff" : (lvl.locked ? "#445" : "#3f3");
+        ctx.fillText(`${prefix} [ZONE 0${lvl.id}] ${lvl.name} (Ennemis: ${lvl.enemyType})`, 50, 120 + (i * 35));
+    }
+    ctx.fillStyle = "#5f5"; ctx.font = "12px 'Courier New'";
+    ctx.fillText(storyLog, 40, 400);
+}
+
+function updateGameplay() {
+    player.update();
+
+    player.grounded = false;
+    platforms.forEach(plat => {
+        if (player.x + player.w > plat.x && player.x < plat.x + plat.w) {
+            // Détection tolérante par le haut
+            if (player.y + player.h >= plat.y && player.y + player.h - player.vy <= plat.y + 15) {
+                player.vy = 0; player.y = plat.y - player.h; player.grounded = true;
+            }
+        }
+    });
+
+    enemies.forEach(enemy => {
+        enemy.update(player);
+        platforms.forEach(plat => {
+            if (enemy.x + enemy.w > plat.x && enemy.x < plat.x + plat.w) {
+                if (enemy.y + enemy.h >= plat.y && enemy.y + enemy.h - enemy.vy <= plat.y + 15) {
+                    enemy.vy = 0; enemy.y = plat.y - enemy.h;
+                }
+            }
+        });
+    });
+
+    for (let i = projectiles.length - 1; i >= 0; i--) {
+        if (projectiles[i].update(player)) projectiles.splice(i, 1);
+    }
+    for (let i = particles.length - 1; i >= 0; i--) {
+        particles[i].update();
+        if (particles[i].life <= 0) particles.splice(i, 1);
+    }
+
+    if (enemies.length === 0) {
+        currentState = STATES.VICTORY;
+        if (selectedLevelIndex + 1 < levels.length) levels[selectedLevelIndex + 1].locked = false;
+    }
+}
+
+function drawGameplay() {
+    // Fond dynamique selon la zone
+    ctx.fillStyle = currentZone ? currentZone.bg : "#111";
+    ctx.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+
+    // Grille de fond (style action rétro)
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.05)";
+    ctx.lineWidth = 1;
+    for(let i=0; i<GAME_WIDTH; i+=50) { ctx.beginPath(); ctx.moveTo(i,0); ctx.lineTo(i,GAME_HEIGHT); ctx.stroke(); }
+    for(let i=0; i<GAME_HEIGHT; i+=50) { ctx.beginPath(); ctx.moveTo(0,i); ctx.lineTo(GAME_WIDTH,i); ctx.stroke(); }
+
+    platforms.forEach(plat => {
+        ctx.fillStyle = currentZone ? currentZone.color : "#333"; ctx.fillRect(plat.x, plat.y, plat.w, plat.h);
+        ctx.fillStyle = "#fff"; ctx.globalAlpha = 0.1; ctx.fillRect(plat.x, plat.y, plat.w, 4); ctx.globalAlpha = 1;
+    });
+
+    enemies.forEach(enemy => enemy.draw());
+    projectiles.forEach(p => p.draw());
+    player.draw();
+    particles.forEach(p => p.draw());
+
+    // --- HUD FACILE ---
+    ctx.fillStyle = "#222"; ctx.fillRect(20, 20, 250, 20); // Plus grande barre
+    ctx.fillStyle = "#c11"; ctx.fillRect(20, 20, (player.hp / player.maxHp) * 250, 20);
+    ctx.strokeStyle = "#fff"; ctx.strokeRect(20, 20, 250, 20);
+    ctx.fillStyle = "#fff"; ctx.font = "bold 12px 'Courier New'"; ctx.textAlign = "left";
+    ctx.fillText("SURVIVANT HP", 25, 34);
+
+    // --- HUD DMC STYLE ---
+    ctx.textAlign = "right";
+    
+    // Couleur du rang qui change selon le niveau
+    let rankColor = "#fff";
+    if(player.stylePoints > 100) rankColor = "#ffaa00";
+    if(player.stylePoints > 150) rankColor = "#ff2222";
+
+    ctx.fillStyle = rankColor;
+    ctx.font = "italic bold 28px 'Courier New'";
+    ctx.fillText(player.styleRank, GAME_WIDTH - 20, 45);
+    
+    if (player.comboCount > 0) {
+        ctx.font = "bold 16px 'Courier New'";
+        ctx.fillStyle = "#aaa";
+        ctx.fillText(`HITS : ${player.comboCount}`, GAME_WIDTH - 20, 70);
+        
+        // Barre de temps de combo
+        let comboBarWidth = (player.comboResetTimer / 120) * 100;
+        ctx.fillStyle = "#ff5500";
+        ctx.fillRect(GAME_WIDTH - 20 - comboBarWidth, 80, comboBarWidth, 4);
+    }
+}
+
+function drawEndScreen(title, titleColor, subtitle) {
+    ctx.fillStyle = "rgba(0,0,0,0.85)"; ctx.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+    ctx.fillStyle = titleColor; ctx.font = "bold 50px 'Courier New'"; ctx.textAlign = "center";
+    ctx.fillText(title, GAME_WIDTH / 2, 200);
+    ctx.fillStyle = "#ddd"; ctx.font = "18px 'Courier New'";
+    ctx.fillText(subtitle, GAME_WIDTH / 2, 260);
+    ctx.fillText("APPUYEZ SUR ENTRER", GAME_WIDTH / 2, 350);
+}
+
+// --- CONTRÔLES ---
+window.addEventListener('contextmenu', e => e.preventDefault());
+
+window.addEventListener('mousedown', e => {
+    if (currentState === STATES.GAMEPLAY && e.button === 2) player.attack();
+});
+
+window.addEventListener('keydown', e => {
+    let key = e.key.toLowerCase();
+    keys[key] = true;
+
+    if (currentState === STATES.TITLE) {
+        if (e.key === 'Enter') currentState = STATES.TERMINAL;
+    } 
+    else if (currentState === STATES.TERMINAL) {
+        if (key === 'z' || e.key === 'ArrowUp') selectedLevelIndex = (selectedLevelIndex - 1 + levels.length) % levels.length;
+        if (key === 's' || e.key === 'ArrowDown') selectedLevelIndex = (selectedLevelIndex + 1) % levels.length;
+        if (e.key === 'Enter') {
+            let activeLvl = levels[selectedLevelIndex];
+            if (!activeLvl.locked) { initLevel(activeLvl); currentState = STATES.GAMEPLAY; } 
+            else { storyLog = "ACCES REFUSE. TERMINEZ LES NIVEAUX PRECEDENTS."; }
+        }
+    } 
+    else if (currentState === STATES.GAMEPLAY) {
+        if (key === 'z' || e.key === ' ' || e.key === 'ArrowUp') player.jump();
+        if (e.key === 'Shift') player.dash();
+    }
+    else if (currentState === STATES.GAMEOVER || currentState === STATES.VICTORY) {
+        if (e.key === 'Enter') currentState = STATES.TERMINAL;
+    }
+});
+
+window.addEventListener('keyup', e => keys[e.key.toLowerCase()] = false);
+
+gameLoop();
+</script>
+</body>
+</html>
